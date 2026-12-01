@@ -9,7 +9,7 @@ import { AppButton, LoadingState } from '@/components';
 import { supabase } from '@/database/supabase';
 import { metadataText, profileIdentity } from '@/features/account/profileIdentity';
 import { ProfilePhotoEditor } from '@/features/account/ProfilePhotoEditor';
-import { useSession } from '@/features/auth/SessionProvider';
+import { useSession, useSignOut } from '@/features/auth/SessionProvider';
 import { radius, spacing, typography, themedStyles } from '@/theme';
 
 type Action = 'username' | 'residence' | 'password' | 'passwordCode' | 'delete' | 'signOut';
@@ -20,7 +20,7 @@ const sectionTitles = {
   notificaciones: 'Notificaciones',
   acerca: 'Acerca de TRAZA',
   eliminar: 'Eliminar cuenta',
-  salir: 'Cerrar sesión',
+  salir: 'Cerrar sesi�n',
 } as const;
 
 type Section = keyof typeof sectionTitles;
@@ -48,16 +48,16 @@ export default function AccountScreen() {
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <AppButton label="Volver" variant="ghost" size="md" onPress={close} />
           <Text accessibilityRole="header" style={styles.title}>{sectionTitles[section]}</Text>
-          {session === undefined && <LoadingState message="Cargando cuenta…" />}
+          {session === undefined && <LoadingState message="Cargando cuenta." />}
           {session && (section === 'cuenta' || section === 'eliminar' || section === 'salir') && (
             <AccountSettings key={session.user.id + section} user={session.user} section={section} />
           )}
           {section === 'privacidad' && (
             <View style={styles.section}>
               <Text style={styles.text}>Al publicar una rodada, tu nombre de usuario y la ruta quedan visibles para otros ciclistas del feed.</Text>
-              <Text style={styles.text}>Puedes retirar una publicación desde el detalle de la rodada. Tu correo y tu residencia son privados.</Text>
+              <Text style={styles.text}>Puedes retirar una publicaci�n desde el detalle de la rodada. Tu correo y tu residencia son privados.</Text>
               {Platform.OS !== 'web' && (
-                <AppButton label="Permisos de ubicación" variant="secondary" onPress={openSettings} />
+                <AppButton label="Permisos de ubicaci�n" variant="secondary" onPress={openSettings} />
               )}
             </View>
           )}
@@ -72,7 +72,7 @@ export default function AccountScreen() {
           {settingsError && <Text accessibilityLiveRegion="polite" style={styles.danger}>No pudimos abrir los ajustes.</Text>}
           {section === 'acerca' && (
             <View style={styles.section}>
-              {Constants.expoConfig?.version && <Text style={styles.text}>Versión {Constants.expoConfig.version}</Text>}
+              {Constants.expoConfig?.version && <Text style={styles.text}>Versi�n {Constants.expoConfig.version}</Text>}
               <AppButton label="Actualizaciones" variant="secondary" onPress={() => router.push('/actualizaciones')} />
             </View>
           )}
@@ -84,6 +84,7 @@ export default function AccountScreen() {
 
 function AccountSettings({ user, section }: { user: User; section: 'cuenta' | 'eliminar' | 'salir' }) {
   const styles = useStyles();
+  const signOut = useSignOut();
   const [username, setUsername] = useState<string>();
   const [profileError, setProfileError] = useState(false);
   const [profileAttempt, setProfileAttempt] = useState(0);
@@ -147,37 +148,35 @@ function AccountSettings({ user, section }: { user: User; section: 'cuenta' | 'e
           if (error) {
             if (error.code === 'reauthentication_needed') {
               setNeedsPasswordCode(true);
-              return show('Solicita un código por correo para cambiar tu contraseña.');
+              return show('Solicita un c�digo por correo para cambiar tu contrase�a.');
             }
-            if (error.code === 'reauthentication_not_valid') return show('Revisa el código de verificación.');
-            if (error.code === 'weak_password') return show('Elige una contraseña más segura.');
-            if (error.code === 'same_password') return show('Elige una contraseña distinta a la actual.');
+            if (error.code === 'reauthentication_not_valid') return show('Revisa el c�digo de verificaci�n.');
+            if (error.code === 'weak_password') return show('Elige una contrase�a m�s segura.');
+            if (error.code === 'same_password') return show('Elige una contrase�a distinta a la actual.');
             if (error.code === 'invalid_credentials' || error.code === 'invalid_current_password') {
-              return show('Revisa tu contraseña actual.');
+              return show('Revisa tu contrase�a actual.');
             }
             throw error;
           }
           closePassword();
-          show('Contraseña actualizada.');
+          show('Contrase�a actualizada.');
           break;
         }
         case 'passwordCode': {
           const { error } = await supabase.auth.reauthenticate();
           if (error) throw error;
-          show('Revisa tu correo para obtener el código de verificación.');
+          show('Revisa tu correo para obtener el c�digo de verificaci�n.');
           break;
         }
         case 'delete': {
           if (deleteText !== 'ELIMINAR') return;
           const { error } = await supabase.rpc('delete_own_account');
           if (error) throw error;
-          const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' });
-          if (signOutError) show('Tu cuenta se eliminó. Vuelve a intentar cerrar sesión.');
+          await signOut();
           break;
         }
         case 'signOut': {
-          const { error } = await supabase.auth.signOut({ scope: 'local' });
-          if (error) throw error;
+          await signOut();
           break;
         }
       }
@@ -185,10 +184,10 @@ function AccountSettings({ user, section }: { user: User; section: 'cuenta' | 'e
       const errors: Record<Action, string> = {
         username: 'No pudimos guardar tu nombre de usuario.',
         residence: 'No pudimos guardar tu residencia.',
-        password: 'No pudimos cambiar tu contraseña.',
-        passwordCode: 'No pudimos enviar el código de verificación.',
-        delete: 'No pudimos confirmar la eliminación de tu cuenta.',
-        signOut: 'No pudimos cerrar tu sesión.',
+        password: 'No pudimos cambiar tu contrase�a.',
+        passwordCode: 'No pudimos enviar el c�digo de verificaci�n.',
+        delete: 'No pudimos confirmar la eliminaci�n de tu cuenta.',
+        signOut: 'No pudimos cerrar tu sesi�n.',
       };
       show(errors[action] + ' Vuelve a intentarlo.');
     } finally {
@@ -215,7 +214,7 @@ function AccountSettings({ user, section }: { user: User; section: 'cuenta' | 'e
   if (section === 'eliminar') {
     return (
       <View style={styles.section}>
-        <Text style={styles.text}>Se eliminarán permanentemente tu cuenta y las rutas, publicaciones y guardados asociados en línea.</Text>
+        <Text style={styles.text}>Se eliminar�n permanentemente tu cuenta y las rutas, publicaciones y guardados asociados en l�nea.</Text>
         <Field label="Escribe ELIMINAR para confirmar" value={deleteText}
           onChangeText={setDeleteText} autoCapitalize="characters" autoCorrect={false} editable={!busy} />
         <AppButton label="Eliminar definitivamente" variant="secondary" loading={busy === 'delete'}
@@ -229,7 +228,7 @@ function AccountSettings({ user, section }: { user: User; section: 'cuenta' | 'e
     return (
       <View style={styles.section}>
         <Text style={styles.text}>{user.email}</Text>
-        <AppButton label="Cerrar sesión" variant="secondary" loading={busy === 'signOut'}
+        <AppButton label="Cerrar sesi�n" variant="secondary" loading={busy === 'signOut'}
           disabled={!!busy} onPress={() => void run('signOut')} />
         {feedback('signOut')}
       </View>
@@ -250,7 +249,7 @@ function AccountSettings({ user, section }: { user: User; section: 'cuenta' | 'e
             }} />
           </>
         ) : username === undefined ? (
-          <LoadingState message="Cargando perfil…" />
+          <LoadingState message="Cargando perfil." />
         ) : (
           <>
             <Field label="Nombre de usuario" value={username} onChangeText={setUsername}
@@ -266,7 +265,7 @@ function AccountSettings({ user, section }: { user: User; section: 'cuenta' | 'e
         <Text accessibilityRole="header" style={styles.heading}>Lugar de residencia</Text>
         <Field label="Ciudad (opcional)" value={city} onChangeText={setCity}
           autoCapitalize="words" maxLength={100} editable={!busy} />
-        <Field label="País (opcional)" value={country} onChangeText={setCountry}
+        <Field label="Pa�s (opcional)" value={country} onChangeText={setCountry}
           autoCapitalize="words" maxLength={100} editable={!busy} />
         <AppButton label="Guardar residencia" loading={busy === 'residence'}
           disabled={!!busy} onPress={() => void run('residence')} />
@@ -274,42 +273,42 @@ function AccountSettings({ user, section }: { user: User; section: 'cuenta' | 'e
       </View>
 
       <View style={styles.section}>
-        <Text accessibilityRole="header" style={styles.heading}>Suscripción</Text>
-        <Text style={styles.text}>Próximamente</Text>
+        <Text accessibilityRole="header" style={styles.heading}>Suscripci�n</Text>
+        <Text style={styles.text}>Pr�ximamente</Text>
       </View>
 
       <View style={styles.section}>
-        <Text accessibilityRole="header" style={styles.heading}>Inicio de sesión</Text>
-        <Text style={styles.label}>Correo electrónico</Text>
+        <Text accessibilityRole="header" style={styles.heading}>Inicio de sesi�n</Text>
+        <Text style={styles.label}>Correo electr�nico</Text>
         <Text style={styles.text}>{user.email}</Text>
         {editingPassword ? (
           <>
-            <Field label="Contraseña actual" secureTextEntry autoComplete="current-password"
+            <Field label="Contrase�a actual" secureTextEntry autoComplete="current-password"
               value={currentPassword} onChangeText={setCurrentPassword} editable={!busy} />
-            <Field label="Nueva contraseña" secureTextEntry autoComplete="new-password"
+            <Field label="Nueva contrase�a" secureTextEntry autoComplete="new-password"
               value={newPassword} onChangeText={setNewPassword} editable={!busy} />
-            <Field label="Confirma la nueva contraseña" secureTextEntry autoComplete="new-password"
+            <Field label="Confirma la nueva contrase�a" secureTextEntry autoComplete="new-password"
               value={confirmPassword} onChangeText={setConfirmPassword} editable={!busy} />
             {!!confirmPassword && newPassword !== confirmPassword && (
-              <Text style={styles.danger}>Las contraseñas no coinciden.</Text>
+              <Text style={styles.danger}>Las contrase�as no coinciden.</Text>
             )}
             {needsPasswordCode && (
               <>
-                <AppButton label="Enviar código por correo" variant="secondary"
+                <AppButton label="Enviar c�digo por correo" variant="secondary"
                   loading={busy === 'passwordCode'} disabled={!!busy} onPress={() => void run('passwordCode')} />
                 {feedback('passwordCode')}
-                <Field label="Código de verificación" autoComplete="one-time-code" keyboardType="number-pad"
+                <Field label="C�digo de verificaci�n" autoComplete="one-time-code" keyboardType="number-pad"
                   value={passwordCode} onChangeText={setPasswordCode} editable={!busy} />
               </>
             )}
-            <AppButton label="Guardar contraseña" loading={busy === 'password'}
+            <AppButton label="Guardar contrase�a" loading={busy === 'password'}
               disabled={!!busy || !currentPassword || !newPassword || newPassword !== confirmPassword
                 || (needsPasswordCode && !passwordCode.trim())}
               onPress={() => void run('password')} />
             <AppButton label="Cancelar" variant="ghost" disabled={!!busy} onPress={closePassword} />
           </>
         ) : (
-          <AppButton label="Cambiar contraseña" variant="secondary" disabled={!!busy} onPress={() => {
+          <AppButton label="Cambiar contrase�a" variant="secondary" disabled={!!busy} onPress={() => {
             setStatus(undefined);
             setEditingPassword(true);
           }} />

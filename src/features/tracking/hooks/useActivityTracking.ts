@@ -2,7 +2,7 @@ import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Platform } from 'react-native';
 
-import { loadActivities } from '@/database/activities';
+import { loadActivities, type RoutePoint } from '@/database/activities';
 import {
   appendRideLocations,
   beginRideSegment,
@@ -69,7 +69,7 @@ async function getRecordingPermission(): Promise<{ mode: RecordingMode; approxim
   return { mode: 'foreground', approximate };
 }
 
-export function useActivityTracking() {
+export function useActivityTracking(accountId: string) {
   const [draft, setDraft] = useState<RideDraft | null>(null);
   const [now, setNow] = useState(Date.now);
   const [ready, setReady] = useState(false);
@@ -77,6 +77,7 @@ export function useActivityTracking() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [locationFailed, setLocationFailed] = useState(false);
+  const [cachedPosition, setCachedPosition] = useState<RoutePoint | null>(null);
   const [approximate, setApproximate] = useState(false);
   const [recovered, setRecovered] = useState(false);
   const changing = useRef(false);
@@ -86,32 +87,32 @@ export function useActivityTracking() {
     let active = true;
     async function restore() {
       try {
-        const stored = await loadRideDraft();
+        const stored = await loadRideDraft(accountId);
         if (!active) return;
         const finished = stored &&
-          (await loadActivities()).some(activity => activity.startedAt === stored.startedAt);
+          (await loadActivities(accountId)).some(activity => activity.startedAt === stored.startedAt);
         if (!active) return;
         let restored = stored;
         if (finished) {
-          await clearRideDraft();
+          await clearRideDraft(accountId);
           restored = null;
         }
         try {
           if (restored?.segmentStart != null) {
-            const registered = restored.mode === 'background' && await isBackgroundLocationRegistered();
+            const registered = restored.mode === 'background' && await isBackgroundLocationRegistered(accountId);
             // The task may have saved more fixes while the app was opening.
-            if (registered) restored = await loadRideDraft();
+            if (registered) restored = await loadRideDraft(accountId);
             const receivingFixes = registered && restored?.lastFixAt != null &&
               Date.now() - restored.lastFixAt <= recoveryWindowMs;
             if (!receivingFixes) {
-              restored = await pauseRideDraft();
+              restored = await pauseRideDraft(accountId);
               await stopBackgroundLocation();
             }
           } else {
             await stopBackgroundLocation();
           }
         } catch {
-          restored = await pauseRideDraft();
+          restored = await pauseRideDraft(accountId);
           if (active) setError('No pudimos detener el servicio de ubicación. Intenta reanudar o guardar la rodada.');
         }
         if (active) {
@@ -127,7 +128,7 @@ export function useActivityTracking() {
     return () => {
       active = false;
     };
-  }, [attempt]);
+  }, [accountId, attempt]);
 
   const runCommand = useCallback(async (operation: () => Promise<void>) => {
     if (changing.current) return false;
@@ -157,15 +158,15 @@ export function useActivityTracking() {
       if (!(await checkLocationServices())) return;
       await stopBackgroundLocation();
       const startTime = Date.now();
-      let started = await beginRideSegment(mode, startTime, guidePostId);
+      let started = await beginRideSegment(accountId, mode, startTime, guidePostId);
       setLocationFailed(false);
       setApproximate(permission.approximate);
       setRecovered(false);
       if (mode === 'background') {
         try {
-          await startBackgroundLocation();
+          await startBackgroundLocation(accountId);
         } catch {
-          started = await setSegmentToForeground(startTime) ?? started;
+          started = await setSegmentToForeground(accountId, startTime) ?? started;
           try {
             await stopBackgroundLocation();
           } catch {
@@ -175,19 +176,31 @@ export function useActivityTracking() {
       }
       setNow(Date.now());
       setDraft(started.mode !== 'background' && AppState.currentState === 'background'
-        ? await pauseRideDraft(Date.now())
+        ? await pauseRideDraft(accountId, Date.now())
         : started);
     });
   }
 
   const pause = useCallback(() => runCommand(async () => {
-    const paused = await pauseRideDraft(Date.now());
+    const paused = await pauseRideDraft(accountId, Date.now());
     setDraft(paused);
     await stopBackgroundLocation();
-  }), [runCommand]);
+  }), [accountId, runCommand]);
 
   const segmentStart = draft?.segmentStart ?? null;
   const mode = draft?.mode;
+  useEffect(() => {
+    if (segmentStart === null || mode === 'timer') return;
+    let active = true;
+    void Location.getLastKnownPositionAsync({ maxAge: 60_000, requiredAccuracy: 100 }).then(position => {
+      if (active && position) {
+        const { latitude, longitude } = position.coords;
+        setCachedPosition({ latitude, longitude, timestamp: position.timestamp });
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [mode, segmentStart]);
+
   useEffect(() => {
     if (segmentStart === null) return;
     const startedAt = segmentStart;
@@ -201,10 +214,10 @@ export function useActivityTracking() {
       try {
         const time = Date.now();
         if (AppState.currentState === 'active' && time - lastCheckpoint >= checkpointIntervalMs) {
-          await checkpointRide(startedAt, time);
+          await checkpointRide(accountId, startedAt, time);
           lastCheckpoint = time;
         }
-        const stored = await loadRideDraft();
+        const stored = await loadRideDraft(accountId);
         if (active && version === revision.current) setDraft(stored);
       } catch {
         if (active) setError('No pudimos guardar un punto de recuperación.');
@@ -228,7 +241,7 @@ export function useActivityTracking() {
       clearInterval(sync);
       listener.remove();
     };
-  }, [mode, pause, segmentStart]);
+  }, [accountId, mode, pause, segmentStart]);
 
   useEffect(() => {
     if (segmentStart === null || mode !== 'foreground') return;
@@ -240,7 +253,7 @@ export function useActivityTracking() {
     Location.watchPositionAsync(rideLocationOptions, position => {
       if (active) {
         setLocationFailed(false);
-        void appendRideLocations([position], segmentStart).catch(() => {
+        void appendRideLocations(accountId, [position], segmentStart).catch(() => {
           if (active) setError('No pudimos guardar un punto GPS.');
         });
       }
@@ -252,12 +265,13 @@ export function useActivityTracking() {
       active = false;
       subscription?.remove();
     };
-  }, [mode, segmentStart]);
+  }, [accountId, mode, segmentStart]);
 
   async function reset() {
     await stopBackgroundLocation();
-    await clearRideDraft();
+    await clearRideDraft(accountId);
     setDraft(null);
+    setCachedPosition(null);
     setRecovered(false);
     setError(null);
   }
@@ -268,18 +282,23 @@ export function useActivityTracking() {
   if (running && draft) {
     if (mode === 'timer') {
       locationMessage = 'Ubicación no disponible. Solo se registrará el tiempo con la app abierta.';
-    } else if (autoPaused) {
-      locationMessage = 'La rodada se reanudará cuando vuelvas a moverte.';
     } else if (locationFailed) {
       locationMessage = 'Se perdió la ubicación. El cronómetro sigue activo.';
-    } else if (mode === 'foreground') {
-      locationMessage = 'Mantén la app abierta. El permiso para registrar con la pantalla bloqueada no está disponible.';
     } else if (approximate) {
       locationMessage = 'La ubicación es aproximada. Activa la ubicación precisa para registrar el recorrido.';
     } else if (draft.lastFixAt === null) {
       locationMessage = 'Buscando señal GPS…';
     } else if (now - draft.lastFixAt > gpsStaleMs) {
       locationMessage = 'Señal GPS débil. Esperando una ubicación más precisa.';
+    } else if (autoPaused) {
+      locationMessage = 'GPS activo · se reanudará al detectar movimiento';
+    } else if (!draft.gpsState?.moving) {
+      locationMessage = 'GPS activo · esperando movimiento';
+    } else {
+      locationMessage = 'GPS activo';
+    }
+    if (mode === 'foreground') {
+      locationMessage = `${locationMessage}\nMantén la app abierta para registrar.`;
     }
   }
 
@@ -289,12 +308,15 @@ export function useActivityTracking() {
       durationMs: draft.durationMs,
       distanceM: draft.distanceM,
       elevationGainM: draft.elevationGainM,
+      maxSpeedKmh: draft.maxSpeedKmh,
     },
     running,
     autoPaused,
+    recovered,
     segment: draft?.segment ?? 0,
     guidePostId: draft?.guidePostId ?? null,
     lastFixAt: draft?.lastFixAt ?? null,
+    position: draft?.gpsState?.position ?? (running && mode !== 'timer' ? cachedPosition : null),
     elapsedMs: draft ? rideElapsedMs(draft, now) : 0,
     currentSpeedKmh: running && !autoPaused && !locationFailed && draft?.lastFixAt != null && now - draft.lastFixAt < speedMaxAgeMs
       ? draft.speedKmh
@@ -307,7 +329,7 @@ export function useActivityTracking() {
       setError(null);
       setAttempt(current => current + 1);
     },
-    getRoute: loadDraftRoute,
+    getRoute: () => loadDraftRoute(accountId),
     start: begin,
     pause,
     resume: () => begin(),

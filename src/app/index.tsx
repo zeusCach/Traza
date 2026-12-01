@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppButton, AppCard, EmptyState, ErrorState, LoadingState } from '@/components';
 import { type Activity, type RideDetails, loadActivities, rideEffortLabels, saveActivity } from '@/database/activities';
+import { useSession } from '@/features/auth/SessionProvider';
 import { ProfileMenu } from '@/features/account/ProfileMenu';
 import { ActivityMapPreview } from '@/features/activities/components/ActivityMapPreview';
 import { ProgressPanel } from '@/features/activities/components/ProgressPanel';
@@ -22,12 +23,17 @@ import { radius, spacing, typography, useTheme, themedStyles } from '@/theme';
 const activityViewability = { itemVisiblePercentThreshold: 10, minimumViewTime: 120 };
 
 export default function HomeScreen() {
+  const accountId = useSession()?.user.id;
+  return accountId ? <AccountHome key={accountId} accountId={accountId} /> : null;
+}
+
+function AccountHome({ accountId }: { accountId: string }) {
   const { colors } = useTheme();
   const styles = useStyles();
   const { section, perfil } = useLocalSearchParams<{ section?: string; perfil?: string }>();
   const showFeed = section === 'feed';
   const profileTab = section === 'actividades' ? 'actividades' : section === 'tu' ? perfil ?? 'progreso' : 'mapas';
-  const tracking = useActivityTracking();
+  const tracking = useActivityTracking(accountId);
   const feed = useFeed(`post:${tracking.guidePostId ?? ''}`, !!tracking.guidePostId);
   const [activities, setActivities] = useState<Activity[] | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -45,7 +51,7 @@ export default function HomeScreen() {
   useEffect(() => {
     if (loadAttempt === 0) return;
     let active = true;
-    loadActivities().then(items => {
+    loadActivities(accountId).then(items => {
       if (active) {
         setActivities(items.sort((a, b) => b.startedAt - a.startedAt));
         setLoadError(false);
@@ -56,19 +62,20 @@ export default function HomeScreen() {
     return () => {
       active = false;
     };
-  }, [loadAttempt]);
+  }, [accountId, loadAttempt]);
 
   async function save(details: RideDetails) {
     const activity = tracking.activity;
     if (tracking.busy || tracking.running || !activity) throw new Error('Rodada no disponible');
-    const updated = await saveActivity({ ...activity, ...details }, await tracking.getRoute());
+    const updated = await saveActivity(accountId, { ...activity, ...details }, await tracking.getRoute());
     await tracking.reset();
     setActivities(updated);
     setEditingRide(false);
     router.push({ pathname: '/activity/[id]', params: { id: String(activity.startedAt) } });
   }
 
-  const { activity, autoPaused, busy, currentSpeedKmh, elapsedMs, locationMessage, running } = tracking;
+  const { activity, autoPaused, busy, currentSpeedKmh, elapsedMs, locationMessage, recovered, running } = tracking;
+  const rideStatus = autoPaused ? 'Pausa automática' : running ? 'Rodada en curso' : recovered ? 'Rodada recuperada' : 'Rodada pausada';
   const canStart = tracking.ready && activities !== null && !busy;
   const guide = tracking.guidePostId
     ? (feed.state?.published.find(post => post.id === tracking.guidePostId) ??
@@ -90,11 +97,13 @@ export default function HomeScreen() {
       <>
         <LiveRideMap
           key={activity.startedAt}
+          accountId={accountId}
           startedAt={activity.startedAt}
           guideRoute={guide?.route}
           running={running}
           segment={tracking.segment}
           lastFixAt={tracking.lastFixAt}
+          position={tracking.position}
           locationMessage={locationMessage}
           header={(
             <>
@@ -108,7 +117,7 @@ export default function HomeScreen() {
                 <History size={22} color={colors.textPrimary} />
               </Pressable>
               <Text accessibilityRole="header" style={styles.rideTitle}>
-                {autoPaused ? 'Pausa automática' : running ? 'Rodada en curso' : 'Rodada pausada'}
+                {rideStatus}
               </Text>
             </View>
             {guide && (
@@ -131,6 +140,8 @@ export default function HomeScreen() {
                 distanceM={activity.distanceM}
                 elevationGainM={activity.elevationGainM ?? null}
                 currentSpeedKmh={currentSpeedKmh}
+                status={rideStatus}
+                locationMessage={locationMessage}
                 running={running && !autoPaused}
               />
               {tracking.error && (
@@ -204,7 +215,7 @@ export default function HomeScreen() {
       ) : activities === null ? (
         <LoadingState message="Cargando actividades…" />
       ) : profileTab !== 'actividades' ? (
-        <ProgressPanel activities={activities} />
+        <ProgressPanel accountId={accountId} activities={activities} />
       ) : (
         <FlatList
           style={styles.page}
@@ -239,11 +250,23 @@ export default function HomeScreen() {
                     <ChevronRight size={20} color={colors.textSecondary} />
                   </Pressable>
                 </Link>
-                <ActivityMapPreview startedAt={item.startedAt} visible={visibleActivities.has(String(item.startedAt))} />
+                <ActivityMapPreview accountId={accountId} startedAt={item.startedAt} visible={visibleActivities.has(String(item.startedAt))} />
               </AppCard>
             );
           }}
         />
+      )}
+      {recovered && activity && (
+        <View style={[styles.content, styles.trackingFeedback]}>
+          <AppCard style={styles.recoveryCard}>
+            <Text accessibilityRole="header" style={styles.activityName}>Rodada recuperada</Text>
+            <Text style={styles.body}>
+              {activityDateFormat.format(activity.startedAt)} · {formatDuration(activity.durationMs)}
+              {activity.distanceM !== null && ` · ${formatDistance(activity.distanceM)} km`}
+            </Text>
+            <AppButton label="Abrir rodada recuperada" size="md" variant="secondary" onPress={() => openRide()} />
+          </AppCard>
+        </View>
       )}
       {tracking.error && (
         <View style={[styles.content, styles.trackingFeedback]}>
@@ -328,6 +351,7 @@ const useStyles = themedStyles(colors => StyleSheet.create({
   body: { ...typography.body, color: colors.textSecondary },
   error: { ...typography.bodySmall, color: colors.error },
   trackingFeedback: { paddingVertical: spacing.xs, gap: spacing.xs },
+  recoveryCard: { gap: spacing.xs },
   profileHeader: { paddingBottom: spacing.xs, gap: spacing.sm },
   profileTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   profileTabs: { flexDirection: 'row', borderBottomWidth: 1, borderColor: colors.border },
